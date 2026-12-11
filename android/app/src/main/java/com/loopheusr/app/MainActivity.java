@@ -41,6 +41,7 @@ public class MainActivity extends Activity {
     private Button btnPick;
     private Button btnCancel;
     private Button btnShare;
+    private TextView heroStat;
     private File lastOutput;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
@@ -57,6 +58,7 @@ public class MainActivity extends Activity {
         btnPick = findViewById(R.id.btnPick);
         btnCancel = findViewById(R.id.btnCancel);
         btnShare = findViewById(R.id.btnShare);
+        heroStat = findViewById(R.id.heroStat);
 
         btnPick.setOnClickListener(v -> {
             if (busy) { Toast.makeText(this, "Already working — tap Cancel first.", Toast.LENGTH_SHORT).show(); return; }
@@ -176,6 +178,7 @@ public class MainActivity extends Activity {
                     detail.setText(doneDetail);
                     log.setText(doneLog);
                     btnShare.setEnabled(true);
+                    heroStat.setText("Last: " + cur.getWidth() + "×" + cur.getHeight() + " • " + String.format("%.1fs", ms/1000.0) + " • PNG");
                     busy = false;
                 });
             } catch (OutOfMemoryError oom) {
