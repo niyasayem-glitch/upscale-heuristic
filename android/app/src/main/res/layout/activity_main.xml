@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="#111318">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:padding="24dp">
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="LoopHeuSR" android:textColor="#FFFFFF" android:textSize="28sp"
+            android:textStyle="bold" />
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" android:textColor="#B8C0CC" android:textSize="14sp"
+            android:text="Looped heuristic image upscaler (2x/4x/8x/24x/32x/48x). Pure math — no neural net, no weights. Auto-sharpening + back-projection for highest quality at smallest PNG size." />
+        <TextView android:id="@+id/status" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="20dp"
+            android:textColor="#D7F5A5" android:textSize="14sp"
+            android:text="Status: ready" />
+        <Button android:id="@+id/btnPick" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="20dp"
+            android:text="Pick image to upscale" />
+        <Button android:id="@+id/btnBench" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="10dp"
+            android:text="Run built-in quality info" />
+        <TextView android:id="@+id/log" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="20dp"
+            android:textColor="#E6E6E6" android:textSize="12sp"
+            android:fontFamily="monospace" android:textIsSelectable="true"
+            android:text="Output will appear here.\n\nTip: for best quality use Quality mode (3+ back-projection passes, auto-sharpen). For smallest file use PNG output." />
+    </LinearLayout>
+</ScrollView>
