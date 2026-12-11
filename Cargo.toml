@@ -1,0 +1,13 @@
+[package]
+name = "upscale-heuristic"
+version = "0.1.0"
+edition = "2021"
+description = "LoopHeuSR: looped heuristic image upscaler (up to 32x), pure Rust, zero dependencies"
+license = "MIT"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
