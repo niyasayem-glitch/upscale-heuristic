@@ -166,11 +166,12 @@ public class MainActivity extends Activity {
                 cur.compress(Bitmap.CompressFormat.PNG, 100, os); // PNG is lossless; quality param ignored
                 os.close();
                 lastOutput = f;
-                long ms = SystemClock.elapsedRealtime() - t0;
-                final String doneMsg = "Done in " + String.format("%.2f", ms / 1000.0) + "s";
-                final String doneDetail = src.getWidth() + "x" + src.getHeight() + " → " + cur.getWidth() + "x" + cur.getHeight() + " • PNG lossless";
-                final String doneLog = "Saved: " + f.getAbsolutePath() + "\nSize: " + (f.length()/1024) + " KB\nTime: " + String.format("%.2f", ms/1000.0) + "s\n\nFor 24x/32x/48x max-quality native engine use the CLI binary from GitHub Release.";
+                final long ms = SystemClock.elapsedRealtime() - t0;
                 final Bitmap doneBmp = cur;
+                final String doneMsg = "Done in " + String.format("%.2f", ms / 1000.0) + "s";
+                final String doneDetail = src.getWidth() + "x" + src.getHeight() + " → " + doneBmp.getWidth() + "x" + doneBmp.getHeight() + " • PNG lossless";
+                final String doneLog = "Saved: " + f.getAbsolutePath() + "\nSize: " + (f.length()/1024) + " KB\nTime: " + String.format("%.2f", ms/1000.0) + "s\n\nFor 24x/32x/48x max-quality native engine use the CLI binary from GitHub Release.";
+                final String hero = "Last: " + doneBmp.getWidth() + "×" + doneBmp.getHeight() + " • " + String.format("%.1fs", ms/1000.0) + " • PNG";
                 ui(() -> {
                     preview.setImageBitmap(doneBmp);
                     progress.setProgress(100);
@@ -178,7 +179,7 @@ public class MainActivity extends Activity {
                     detail.setText(doneDetail);
                     log.setText(doneLog);
                     btnShare.setEnabled(true);
-                    heroStat.setText("Last: " + cur.getWidth() + "×" + cur.getHeight() + " • " + String.format("%.1fs", ms/1000.0) + " • PNG");
+                    heroStat.setText(hero);
                     busy = false;
                 });
             } catch (OutOfMemoryError oom) {
