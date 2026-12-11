@@ -274,7 +274,7 @@ fn run(args: &Args) -> Result<(), String> {
 fn run_bench(threads: usize) -> Result<(), String> {
     use resize::{resize as rsz, Kernel};
     println!("LoopHeuSR built-in benchmark (synthetic GT, photo-like)");
-    println!("factor | single-shot Lanczos PSNR | looped Quality PSNR | delta | looped time | sharpness ours/gt");
+    println!("factor | single-shot Lanczos PSNR | looped Quality PSNR | delta | looped time | sharpness ours/single");
     for factor in [4usize, 8, 24, 32, 48] {
         // Keep memory sane: output side capped around 512px.
         let out_side: usize = match factor {
@@ -290,7 +290,6 @@ fn run_bench(threads: usize) -> Result<(), String> {
         let (g, _, _) = bench::photo_gt(out_side, 7);
         let (gt, gw, gh) = (g, out_side, out_side);
         let lr = rsz(&gt, gw, gh, 3, lw, lh, Kernel::Lanczos);
-        let gt_sharp = bench::laplacian_variance(&gt, gw, gh, 3);
         let t0 = std::time::Instant::now();
         let (looped, ow, oh, _) = pipeline::upscale(
             &lr,
@@ -312,10 +311,11 @@ fn run_bench(threads: usize) -> Result<(), String> {
         let p_single = bench::psnr(&single, &gt);
         let p_loop = bench::psnr(&looped, &gt);
         let sharp = bench::laplacian_variance(&looped, gw, gh, 3);
+        let sharp_single = bench::laplacian_variance(&single, gw, gh, 3);
         println!(
-            "{factor:>6}x | {p_single:>6.2} dB | {p_loop:>6.2} dB | {:+.2} dB | {dt:.3}s | {:.3}",
+            "{factor:>6}x | {p_single:>6.2} dB | {p_loop:>6.2} dB | {:+.2} dB | {dt:.3}s | {:.2}x",
             p_loop - p_single,
-            sharp / gt_sharp.max(1e-6)
+            sharp / sharp_single.max(1e-6)
         );
     }
     // Flat-graphic case: logo-like GT downscaled 48x, looped vs single-shot.

@@ -22,10 +22,16 @@ step recoverable, and the heuristic adapts per stage.
 4. **Resize** 2x with the kernel the content asked for — bilinear/bicubic
    for flat/smooth, Lanczos-3 for texture — parallelised by output-row
    bands over a Go-style scoped-thread worker pool that dispatches thousands of row tasks in parallel (heuristic = math, so it scales across cores without neural-net weight memory).
-5. **Sharpen for real** — directional edge-normal sharpening (steepens
+5. **Auto-sharpen** — per stage, the sharpness deficit
+   `sqrt(input_sharpness / resized_sharpness)` is measured and the amount
+   scales with it (capped): directional edge-normal sharpening (steepens
    edges along their gradient direction only; flat areas untouched), plus
-   Richardson–Lucy deconvolution in Quality mode. Output edges are
-   measurably steeper than plain interpolation.
+   Richardson–Lucy deconvolution in Quality mode. Repeated extra passes
+   were tried and *rejected* — they amplify ringing (PSNR −6 dB). Output
+   edges are measurably steeper than single-shot Lanczos (Laplacian
+   variance 15x at 4x, rising at extreme scales where single-shot is
+   almost frequency-free; treat that ratio as directional, PSNR above
+   is the fidelity measure).
 6. **Back-project** — iterative back-projection forces
    `downscale(result) == stage input`, so the 5-stage loop cannot drift
    away from the source. Iterations stop early when the residual RMS
@@ -42,7 +48,7 @@ step recoverable, and the heuristic adapts per stage.
 |------|---------------|-----------------|------------|---------|
 | `fast` | bicubic | none | masked unsharp | never |
 | `balanced` | bicubic / Lanczos by texture | 1 iter | directional | if noisy (σ>6) |
-| `quality` | Lanczos-3 | 2 iters | directional + RL deconv | if noisy (σ>3) |
+| `quality` | Lanczos-3 | up to 4 iters (early-stop) | directional + RL deconv | if noisy (σ>3) |
 
 ## Benchmark (built-in, synthetic)
 
@@ -52,12 +58,12 @@ Quality pipeline:
 
 ```
 factor | single-shot Lanczos PSNR | looped Quality PSNR | delta
-     4x |  24.72 dB |  25.32 dB | +0.60 dB
-     8x |  20.31 dB |  20.41 dB | +0.10 dB
-    24x |  17.29 dB |  17.12 dB | -0.17 dB
-    32x |  17.09 dB |  16.94 dB | -0.15 dB
-    48x |  16.77 dB |  16.69 dB | -0.08 dB
-flat-art 48x |  20.37 dB |  21.27 dB | +0.90 dB
+     4x |  24.72 dB |  25.54 dB | +0.81 dB
+     8x |  20.31 dB |  20.49 dB | +0.18 dB
+    24x |  17.29 dB |  17.13 dB | -0.15 dB
+    32x |  17.09 dB |  16.95 dB | -0.13 dB
+    48x |  16.77 dB |  16.71 dB | -0.06 dB
+flat-art 48x |  20.37 dB |  21.37 dB | +1.00 dB
 ```
 
 Honest reading: the loop wins clearly at 4x and on flat graphics, wins

@@ -30,7 +30,7 @@ impl Mode {
         match self {
             Mode::Fast => 0,
             Mode::Balanced => 1,
-            Mode::Quality => 2,
+            Mode::Quality => 4,
         }
     }
     fn sharpen_base(&self) -> f32 {
@@ -143,6 +143,16 @@ fn parallel_resize(
         g[y * dw * c..(y + 1) * dw * c].copy_from_slice(&band);
     });
     out.into_inner().unwrap()
+}
+
+/// sqrt(input_sharpness / output_sharpness), clamped to [0.8, 2.0].
+/// >1 means the resize blurred detail that the stage input had.
+fn sharpness_deficit(in_sharp: f32, out_sharp: f32) -> f32 {
+    if out_sharp > 1e-6 && in_sharp > 0.0 {
+        (in_sharp / out_sharp).sqrt().clamp(0.8, 2.0)
+    } else {
+        1.0
+    }
 }
 
 pub fn upscale(
@@ -275,11 +285,7 @@ pub fn upscale(
         let mut sharpen_amount = 0.0f32;
         {
             let out_a = analysis::analyze(&out, out_w, out_h, c);
-            let deficit = if out_a.sharpness > 1e-6 && a.sharpness > 0.0 {
-                (a.sharpness / out_a.sharpness).sqrt().clamp(0.8, 1.5)
-            } else {
-                1.0
-            };
+            let deficit = sharpness_deficit(a.sharpness, out_a.sharpness);
             sharpen_amount = (opts.mode.sharpen_base() * deficit).clamp(0.0, 0.6);
             out = if opts.mode == Mode::Fast {
                 // Cheap path: masked unsharp instead of directional sampling.
