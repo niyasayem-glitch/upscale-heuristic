@@ -5,6 +5,34 @@
 //! `0..=255`. Every function returns a freshly allocated `Vec<f32>` clamped
 //! to `0..=255`, except [`edge_mask`] which returns `w*h` values in `0..=1`.
 
+use crate::workers;
+use std::sync::Mutex;
+
+/// Run `f(y0, y1, band)` for row bands of `0..h`, dispatching thousands of
+/// row tasks across the worker pool. `band` is the `(y1-y0)*row_len` slice
+/// of output rows. Per-row math is identical to the serial loops.
+fn par_rows<F>(h: usize, row_len: usize, f: F) -> Vec<f32>
+where
+    F: Fn(usize, usize, &mut [f32]) + Sync + Send,
+{
+    if h == 0 || row_len == 0 {
+        return Vec::new();
+    }
+    if h == 1 {
+        let mut out = vec![0.0f32; row_len];
+        f(0, 1, &mut out);
+        return out;
+    }
+    let shared = Mutex::new(vec![0.0f32; h * row_len]);
+    workers::run_parallel(h, workers::choose_threads(0), |y0, y1| {
+        let mut local = vec![0.0f32; (y1 - y0) * row_len];
+        f(y0, y1, &mut local);
+        let mut g = shared.lock().unwrap();
+        g[y0 * row_len..y1 * row_len].copy_from_slice(&local);
+    });
+    shared.into_inner().unwrap()
+}
+
 fn clamp255(v: f32) -> f32 {
     if v.is_nan() {
         0.0
@@ -70,35 +98,36 @@ fn blur_raw(src: &[f32], w: usize, h: usize, c: usize, radius: usize) -> Vec<f32
     let r = radius as i64;
     let (wi, hi) = (w as i64, h as i64);
 
-    // Horizontal pass.
-    let mut tmp = vec![0.0f32; data.len()];
-    for y in 0..h {
-        for x in 0..w {
-            for ch in 0..c {
-                let mut acc = 0.0f64;
-                for (ki, &kw) in kernel.iter().enumerate() {
-                    let sx = (x as i64 + ki as i64 - r).clamp(0, wi - 1) as usize;
-                    acc += kw * data[idx(sx, y, ch, w, c)] as f64;
+    // Horizontal pass (row-parallel).
+    let tmp = par_rows(h, w * c, |y0, y1, band| {
+        for y in y0..y1 {
+            for x in 0..w {
+                for ch in 0..c {
+                    let mut acc = 0.0f64;
+                    for (ki, &kw) in kernel.iter().enumerate() {
+                        let sx = (x as i64 + ki as i64 - r).clamp(0, wi - 1) as usize;
+                        acc += kw * data[idx(sx, y, ch, w, c)] as f64;
+                    }
+                    band[((y - y0) * w + x) * c + ch] = acc as f32;
                 }
-                tmp[idx(x, y, ch, w, c)] = acc as f32;
             }
         }
-    }
-    // Vertical pass.
-    let mut out = vec![0.0f32; data.len()];
-    for y in 0..h {
-        for x in 0..w {
-            for ch in 0..c {
-                let mut acc = 0.0f64;
-                for (ki, &kw) in kernel.iter().enumerate() {
-                    let sy = (y as i64 + ki as i64 - r).clamp(0, hi - 1) as usize;
-                    acc += kw * tmp[idx(x, sy, ch, w, c)] as f64;
+    });
+    // Vertical pass (row-parallel).
+    par_rows(h, w * c, |y0, y1, band| {
+        for y in y0..y1 {
+            for x in 0..w {
+                for ch in 0..c {
+                    let mut acc = 0.0f64;
+                    for (ki, &kw) in kernel.iter().enumerate() {
+                        let sy = (y as i64 + ki as i64 - r).clamp(0, hi - 1) as usize;
+                        acc += kw * tmp[idx(x, sy, ch, w, c)] as f64;
+                    }
+                    band[((y - y0) * w + x) * c + ch] = acc as f32;
                 }
-                out[idx(x, y, ch, w, c)] = acc as f32;
             }
         }
-    }
-    out
+    })
 }
 
 /// Per-pixel mean over channels.
@@ -177,14 +206,15 @@ pub fn edge_mask(src: &[f32], w: usize, h: usize, c: usize) -> Vec<f32> {
         return Vec::new();
     }
     let gray = gray_image(src, w, h, c);
-    let mut mask = vec![0.0f32; w * h];
-    for y in 0..h {
-        for x in 0..w {
-            let (gx, gy) = sobel_at(&gray, w, h, x, y);
-            let mag = gx.hypot(gy);
-            mask[y * w + x] = clamp01((mag / 40.0) as f32);
+    let mask = par_rows(h, w, |y0, y1, band| {
+        for y in y0..y1 {
+            for x in 0..w {
+                let (gx, gy) = sobel_at(&gray, w, h, x, y);
+                let mag = gx.hypot(gy);
+                band[(y - y0) * w + x] = clamp01((mag / 40.0) as f32);
+            }
         }
-    }
+    });
     let mask = blur_raw(&mask, w, h, 1, 1);
     let mask = blur_raw(&mask, w, h, 1, 1);
     mask.into_iter().map(clamp01).collect()
@@ -203,30 +233,30 @@ pub fn directional_sharpen(src: &[f32], w: usize, h: usize, c: usize, strength: 
     }
     let data = normalized(src, w, h, c);
     let gray = gray_image(src, w, h, c);
-    let mut out = vec![0.0f32; data.len()];
-    for y in 0..h {
-        for x in 0..w {
-            let (gx, gy) = sobel_at(&gray, w, h, x, y);
-            let mag = gx.hypot(gy);
-            let weight = (mag / 40.0).clamp(0.0, 1.0);
-            if weight == 0.0 || mag == 0.0 {
-                for ch in 0..c {
-                    out[idx(x, y, ch, w, c)] = clamp255(data[idx(x, y, ch, w, c)]);
+    par_rows(h, w * c, |y0, y1, band| {
+        for y in y0..y1 {
+            for x in 0..w {
+                let (gx, gy) = sobel_at(&gray, w, h, x, y);
+                let mag = gx.hypot(gy);
+                let weight = (mag / 40.0).clamp(0.0, 1.0);
+                if weight == 0.0 || mag == 0.0 {
+                    for ch in 0..c {
+                        band[((y - y0) * w + x) * c + ch] = clamp255(data[idx(x, y, ch, w, c)]);
+                    }
+                    continue;
                 }
-                continue;
-            }
-            let (nx, ny) = (gx / mag, gy / mag);
-            for ch in 0..c {
-                let p = data[idx(x, y, ch, w, c)] as f64;
-                let plus = bilinear_sample(&data, w, h, c, x as f64 + nx, y as f64 + ny, ch);
-                let minus = bilinear_sample(&data, w, h, c, x as f64 - nx, y as f64 - ny, ch);
-                let detail = 2.0 * p - plus - minus;
-                let v = p + strength as f64 * weight * detail;
-                out[idx(x, y, ch, w, c)] = clamp255(v as f32);
+                let (nx, ny) = (gx / mag, gy / mag);
+                for ch in 0..c {
+                    let p = data[idx(x, y, ch, w, c)] as f64;
+                    let plus = bilinear_sample(&data, w, h, c, x as f64 + nx, y as f64 + ny, ch);
+                    let minus = bilinear_sample(&data, w, h, c, x as f64 - nx, y as f64 - ny, ch);
+                    let detail = 2.0 * p - plus - minus;
+                    let v = p + strength as f64 * weight * detail;
+                    band[((y - y0) * w + x) * c + ch] = clamp255(v as f32);
+                }
             }
         }
-    }
-    out
+    })
 }
 
 /// Adaptive unsharp masking: `p + strength * edge_mask * (p - blur(p, 1))`.
@@ -238,18 +268,19 @@ pub fn adaptive_unsharp(src: &[f32], w: usize, h: usize, c: usize, strength: f32
     let data = normalized(src, w, h, c);
     let edge = edge_mask(src, w, h, c);
     let blurred = gaussian_blur(src, w, h, c, 1);
-    let mut out = vec![0.0f32; data.len()];
-    for y in 0..h {
-        for x in 0..w {
-            let e = edge[y * w + x];
-            for ch in 0..c {
-                let i = idx(x, y, ch, w, c);
-                let p = data[i];
-                out[i] = clamp255(p + strength * e * (p - blurred[i]));
+    par_rows(h, w * c, |y0, y1, band| {
+        for y in y0..y1 {
+            for x in 0..w {
+                let e = edge[y * w + x];
+                for ch in 0..c {
+                    let i = idx(x, y, ch, w, c);
+                    let p = data[i];
+                    band[((y - y0) * w + x) * c + ch] =
+                        clamp255(p + strength * e * (p - blurred[i]));
+                }
             }
         }
-    }
-    out
+    })
 }
 
 /// Richardson-Lucy deconvolution (lite) with a radius-1 binomial PSF.
@@ -305,39 +336,39 @@ pub fn denoise_bilateral(src: &[f32], w: usize, h: usize, c: usize, sigma_r: f32
     const SIGMA_S: f64 = 1.5;
     let data = normalized(src, w, h, c);
     let sr = sigma_r as f64;
-    let mut out = vec![0.0f32; data.len()];
-    for y in 0..h {
-        for x in 0..w {
-            for ch in 0..c {
-                let centre = data[idx(x, y, ch, w, c)] as f64;
-                let mut acc = 0.0f64;
-                let mut wsum = 0.0f64;
-                for dy in -2i64..=2 {
-                    for dx in -2i64..=2 {
-                        let sx = (x as i64 + dx).clamp(0, w as i64 - 1) as usize;
-                        let sy = (y as i64 + dy).clamp(0, h as i64 - 1) as usize;
-                        let q = data[idx(sx, sy, ch, w, c)] as f64;
-                        let spatial =
-                            (-((dx * dx + dy * dy) as f64) / (2.0 * SIGMA_S * SIGMA_S)).exp();
-                        let diff = centre - q;
-                        let range = if sr > 0.0 && sr.is_finite() {
-                            (-(diff * diff) / (2.0 * sr * sr)).exp()
-                        } else if diff == 0.0 {
-                            1.0
-                        } else {
-                            0.0
-                        };
-                        let weight = spatial * range;
-                        acc += weight * q;
-                        wsum += weight;
+    par_rows(h, w * c, |y0, y1, band| {
+        for y in y0..y1 {
+            for x in 0..w {
+                for ch in 0..c {
+                    let centre = data[idx(x, y, ch, w, c)] as f64;
+                    let mut acc = 0.0f64;
+                    let mut wsum = 0.0f64;
+                    for dy in -2i64..=2 {
+                        for dx in -2i64..=2 {
+                            let sx = (x as i64 + dx).clamp(0, w as i64 - 1) as usize;
+                            let sy = (y as i64 + dy).clamp(0, h as i64 - 1) as usize;
+                            let q = data[idx(sx, sy, ch, w, c)] as f64;
+                            let spatial =
+                                (-((dx * dx + dy * dy) as f64) / (2.0 * SIGMA_S * SIGMA_S)).exp();
+                            let diff = centre - q;
+                            let range = if sr > 0.0 && sr.is_finite() {
+                                (-(diff * diff) / (2.0 * sr * sr)).exp()
+                            } else if diff == 0.0 {
+                                1.0
+                            } else {
+                                0.0
+                            };
+                            let weight = spatial * range;
+                            acc += weight * q;
+                            wsum += weight;
+                        }
                     }
+                    let v = if wsum > 0.0 { acc / wsum } else { centre };
+                    band[((y - y0) * w + x) * c + ch] = clamp255(v as f32);
                 }
-                let v = if wsum > 0.0 { acc / wsum } else { centre };
-                out[idx(x, y, ch, w, c)] = clamp255(v as f32);
             }
         }
-    }
-    out
+    })
 }
 
 #[cfg(test)]

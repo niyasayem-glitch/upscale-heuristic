@@ -153,8 +153,8 @@ pub fn upscale(
     opts: &PipelineOpts,
 ) -> (Vec<f32>, usize, usize, Report) {
     assert!(
-        opts.scale > 1.0 && opts.scale <= 32.0,
-        "scale must be in (1, 32], got {}",
+        opts.scale > 1.0 && opts.scale <= 48.0,
+        "scale must be in (1, 48], got {}",
         opts.scale
     );
     let t0 = Instant::now();
@@ -364,8 +364,7 @@ mod tests {
 
     #[test]
     fn exact_sizes_and_stage_counts() {
-        // Non-constant pattern so the flat-jump shortcut does not fire:
-        // 32x must take the full 5-stage loop (2,4,8,16,32).
+        // Non-constant pattern so the flat-jump shortcut does not fire.
         let mut px = vec![0f32; 24 * 33 * 3];
         for y in 0..24 {
             for x in 0..33 {
@@ -379,15 +378,27 @@ mod tests {
         assert_eq!((w, h), (33 * 32, 24 * 32));
         assert_eq!(out.len(), w * h * 3);
         assert_eq!(rep.stages.len(), 5);
+
+        let (out24, w24, h24, rep24) = upscale(&px, 33, 24, 3, &opts(24.0, Mode::Balanced));
+        assert_eq!((w24, h24), (33 * 24, 24 * 24));
+        assert_eq!(out24.len(), w24 * h24 * 3);
+        assert_eq!(rep24.stages.len(), 5); // 2,4,8,16,24
+
+        let (out48, w48, h48, rep48) = upscale(&px, 33, 24, 3, &opts(48.0, Mode::Balanced));
+        assert_eq!((w48, h48), (33 * 48, 24 * 48));
+        assert_eq!(out48.len(), w48 * h48 * 3);
+        assert!(rep48.stages.len() >= 5); // may flat-jump at the end (heuristic working as intended)
+        assert_eq!(rep48.stages.last().unwrap().to_scale as i32, 48);
+
         let (_, w3, h3, _) = upscale(&px, 33, 24, 3, &opts(3.0, Mode::Fast));
         assert_eq!((w3, h3), (99, 72));
     }
 
     #[test]
     #[should_panic]
-    fn scale_above_32_panics() {
+    fn scale_above_48_panics() {
         let px = vec![0f32; 16];
-        let _ = upscale(&px, 4, 4, 1, &opts(33.0, Mode::Fast));
+        let _ = upscale(&px, 4, 4, 1, &opts(49.0, Mode::Fast));
     }
 
     #[test]

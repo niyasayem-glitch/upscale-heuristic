@@ -136,6 +136,7 @@ pub fn laplacian_variance(px: &[f32], w: usize, h: usize, c: usize) -> f32 {
 }
 
 /// (single-shot Lanczos PSNR, looped-Quality PSNR) for lr -> gt scale.
+#[allow(dead_code)]
 pub fn compare(
     lr: &[f32],
     lw: usize,

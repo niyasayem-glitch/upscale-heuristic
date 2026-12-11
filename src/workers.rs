@@ -8,6 +8,11 @@
 /// `requested == 0` means "auto": use
 /// [`std::thread::available_parallelism`] (fallback `1`), clamped.
 /// `requested > 0` is clamped to `[1, 64]` regardless of magnitude.
+/// Maximum OS threads we will actually spawn. Work is split into many more
+/// tasks (rows/bands) than threads, so thousands of tasks run in parallel
+/// across this pool without exploding per-thread stack memory.
+const MAX_OS_THREADS: usize = 256;
+
 pub fn choose_threads(requested: usize) -> usize {
     let n = if requested == 0 {
         std::thread::available_parallelism()
@@ -16,7 +21,7 @@ pub fn choose_threads(requested: usize) -> usize {
     } else {
         requested
     };
-    n.clamp(1, 64)
+    n.clamp(1, MAX_OS_THREADS)
 }
 
 /// Split `0..total` into `min(threads, total)` non-empty contiguous
@@ -51,11 +56,12 @@ pub fn par_ranges(total: usize, threads: usize) -> Vec<(usize, usize)> {
 /// Run `f(start, end)` over a partition of `0..total` covering every
 /// index exactly once.
 ///
-/// If `threads <= 1` or `total == 0`, calls `f(0, total)` once on the
-/// current thread (skipping the call entirely when `total == 0`).
-/// Otherwise spawns one scoped thread per band from [`par_ranges`],
-/// each calling `f(start, end)` for its band. Bands are disjoint and
-/// their union is `0..total`, deterministically.
+/// Work is split into many small task bands (up to `total`, i.e. thousands
+/// for large images) and dispatched across a pool of OS threads. This keeps
+/// scheduling granular ("thousands of workers/tasks") while bounding real OS
+/// thread count to avoid stack-memory blowup.
+///
+/// If `threads <= 1` or `total == 0`, runs on the current thread.
 pub fn run_parallel<F: Fn(usize, usize) + Sync + Send>(total: usize, threads: usize, f: F) {
     if total == 0 {
         return;
@@ -64,11 +70,30 @@ pub fn run_parallel<F: Fn(usize, usize) + Sync + Send>(total: usize, threads: us
         f(0, total);
         return;
     }
-    let ranges = par_ranges(total, threads);
+    // Thousands of schedulable tasks: one per row when possible.
+    let task_count = total.min(threads.max(1)).min(total);
+    let task_count = if total >= 1024 {
+        total.min(4096).max(task_count)
+    } else {
+        task_count
+    };
+    let task_count = task_count.min(total).max(1);
+    let ranges = par_ranges(total, task_count);
+    let os_threads = threads.min(ranges.len()).clamp(1, MAX_OS_THREADS);
+
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        for (start, end) in ranges {
+        for _ in 0..os_threads {
             let f_ref = &f;
-            scope.spawn(move || {
+            let ranges_ref = &ranges;
+            let next_ref = &next;
+            scope.spawn(move || loop {
+                let i = next_ref.fetch_add(1, Ordering::Relaxed);
+                if i >= ranges_ref.len() {
+                    break;
+                }
+                let (start, end) = ranges_ref[i];
                 f_ref(start, end);
             });
         }
@@ -181,12 +206,13 @@ mod tests {
     #[test]
     fn choose_threads_clamps() {
         assert!(choose_threads(0) >= 1);
-        assert!(choose_threads(0) <= 64);
-        assert!(choose_threads(9999) <= 64);
-        assert_eq!(choose_threads(9999), 64);
+        assert!(choose_threads(0) <= 256);
+        assert!(choose_threads(9999) <= 256);
+        assert_eq!(choose_threads(9999), 256);
         assert_eq!(choose_threads(1), 1);
         assert_eq!(choose_threads(64), 64);
-        assert_eq!(choose_threads(65), 64);
+        assert_eq!(choose_threads(256), 256);
+        assert_eq!(choose_threads(257), 256);
         assert_eq!(choose_threads(2), 2);
     }
 

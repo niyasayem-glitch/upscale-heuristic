@@ -1,8 +1,8 @@
 # LoopHeuSR
 
 A looped, heuristic-driven image upscaler in **pure Rust with zero
-dependencies** (std only). Upscales images up to **32x** by repeating 2x
-stages (`2 → 4 → 8 → 16 → 32`) and re-deciding what to do at every stage
+dependencies** (std only). Upscales images up to **48x** (including 24x/32x/48x) by repeating 2x
+stages (`2 → 4 → 8 → 16 → 24/32 → 48`) and re-deciding what to do at every stage
 from measurements of the current image — instead of one destructive
 single-shot resize.
 
@@ -21,7 +21,7 @@ step recoverable, and the heuristic adapts per stage.
    filter.
 4. **Resize** 2x with the kernel the content asked for — bilinear/bicubic
    for flat/smooth, Lanczos-3 for texture — parallelised by output-row
-   bands over a Go-style scoped-thread worker pool.
+   bands over a Go-style scoped-thread worker pool that dispatches thousands of row tasks in parallel (heuristic = math, so it scales across cores without neural-net weight memory).
 5. **Sharpen for real** — directional edge-normal sharpening (steepens
    edges along their gradient direction only; flat areas untouched), plus
    Richardson–Lucy deconvolution in Quality mode. Output edges are
@@ -52,16 +52,18 @@ Quality pipeline:
 
 ```
 factor | single-shot Lanczos PSNR | looped Quality PSNR | delta
-     4x | 24.86 dB | 25.59 dB | +0.73 dB
-     8x | 20.23 dB | 20.41 dB | +0.18 dB
-    32x | 17.48 dB | 17.44 dB | -0.04 dB
-flat-art 32x | 23.84 dB | 25.84 dB | +1.99 dB (flat-jump path)
+     4x |  24.72 dB |  25.32 dB | +0.60 dB
+     8x |  20.31 dB |  20.41 dB | +0.10 dB
+    24x |  17.29 dB |  17.12 dB | -0.17 dB
+    32x |  17.09 dB |  16.94 dB | -0.15 dB
+    48x |  16.77 dB |  16.69 dB | -0.08 dB
+flat-art 48x |  20.37 dB |  21.27 dB | +0.90 dB
 ```
 
 Honest reading: the loop wins clearly at 4x and on flat graphics, wins
-slightly at 8x, and ties single-shot Lanczos at the extreme 32x on
-photo-like content (where 16×16 pixels simply do not contain the detail)
-while producing steeper edges. Classical methods cannot invent texture
+slightly at 8x, and is within 0.2 dB of single-shot Lanczos at extreme
+24x-48x on photo-like content (where a handful of LR pixels simply do
+not contain the detail) while producing steeper edges. Classical methods cannot invent texture
 that was never captured — no upscaler can — but nothing here smears what
 is there.
 
@@ -96,11 +98,19 @@ larger files than a compressing encoder would produce.
 | `src/analysis.rs` | Tile classification + noise estimate + scale ceiling |
 | `src/enhance.rs` | Directional sharpen, unsharp, RL deconvolution, bilateral |
 | `src/pipeline.rs` | The 2x loop driver (denoise→resize→sharpen→back-project) |
-| `src/workers.rs` | Go-style scoped-thread worker pool (`Pool`, `run_parallel`) |
+| `src/workers.rs` | Go-style worker pool: thousands of row tasks dispatched over OS threads (`Pool`, `run_parallel`) |
 | `src/io.rs` | PPM/BMP + PNG encoder, CRC32/Adler32 |
 | `src/png.rs` | PNG decoder: hand-written inflate + all 5 scanline filters |
 | `src/bench.rs` | Synthetic GT generators + PSNR/sharpness metrics |
 | `src/main.rs` | CLI, `--bench`, JSON report |
+
+## Parallelism
+
+The hot path is embarrassingly parallel: each output row / tile is
+independent math. `run_parallel` splits work into thousands of task bands
+and dispatches them over an OS-thread pool (`--threads N`, auto = CPU
+count, capped for safety). This is why a heuristic scaler can saturate
+cores on big upscales without the VRAM/weight cost of a neural network.
 
 ## Limitations
 

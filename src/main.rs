@@ -1,4 +1,4 @@
-//! LoopHeuSR CLI: looped heuristic image upscaler (up to 32x).
+//! LoopHeuSR CLI: looped heuristic image upscaler (up to 48x).
 //! Pure Rust, zero dependencies. See README.md.
 
 mod analysis;
@@ -13,7 +13,7 @@ mod workers;
 use pipeline::{Mode, PipelineOpts};
 use std::process::ExitCode;
 
-const USAGE: &str = "LoopHeuSR - looped heuristic image upscaler (up to 32x)
+const USAGE: &str = "LoopHeuSR - looped heuristic image upscaler (up to 48x)
 
 USAGE:
   upscale-heuristic <INPUT> -o <OUTPUT> [OPTIONS]
@@ -22,7 +22,7 @@ INPUT   PNG / PPM (P6/P5) / BMP image
 OUTPUT  path; format chosen by extension (.png, .ppm/.pgm, .bmp; default .png)
 
 OPTIONS:
-  --scale <f32>        target scale in (1, 32] (default 4)
+  --scale <f32>        target scale in (1, 48] (default 4)
   --mode <MODE>        fast | balanced | quality (default balanced)
   --auto-scale         cap scale at the content's recommended maximum
   --linear-light       resize in linear RGB
@@ -122,8 +122,8 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
     if a.output.is_empty() {
         return Err("missing -o/--output".to_string());
     }
-    if !(a.scale > 1.0 && a.scale <= 32.0) {
-        return Err(format!("--scale must be in (1, 32], got {}", a.scale));
+    if !(a.scale > 1.0 && a.scale <= 48.0) {
+        return Err(format!("--scale must be in (1, 48], got {}", a.scale));
     }
     Ok(Some(a))
 }
@@ -273,13 +273,24 @@ fn run(args: &Args) -> Result<(), String> {
 
 fn run_bench(threads: usize) -> Result<(), String> {
     use resize::{resize as rsz, Kernel};
-    println!("LoopHeuSR built-in benchmark (synthetic GT, 512x512 photo-like)");
+    println!("LoopHeuSR built-in benchmark (synthetic GT, photo-like)");
     println!("factor | single-shot Lanczos PSNR | looped Quality PSNR | delta | looped time | sharpness ours/gt");
-    let (gt, gw, gh) = bench::photo_gt(512, 7);
-    let gt_sharp = bench::laplacian_variance(&gt, gw, gh, 3);
-    for factor in [4usize, 8, 32] {
-        let (lw, lh) = (gw / factor, gh / factor);
+    for factor in [4usize, 8, 24, 32, 48] {
+        // Keep memory sane: output side capped around 512px.
+        let out_side: usize = match factor {
+            4 => 256,
+            8 => 256,
+            24 => 384,
+            32 => 384,
+            48 => 384,
+            _ => 256,
+        };
+        let (lw, lh) = (out_side / factor, out_side / factor);
+        // build GT at the output size
+        let (g, _, _) = bench::photo_gt(out_side, 7);
+        let (gt, gw, gh) = (g, out_side, out_side);
         let lr = rsz(&gt, gw, gh, 3, lw, lh, Kernel::Lanczos);
+        let gt_sharp = bench::laplacian_variance(&gt, gw, gh, 3);
         let t0 = std::time::Instant::now();
         let (looped, ow, oh, _) = pipeline::upscale(
             &lr,
@@ -297,21 +308,42 @@ fn run_bench(threads: usize) -> Result<(), String> {
         );
         let dt = t0.elapsed().as_secs_f64();
         assert_eq!((ow, oh), (gw, gh));
-        let (p_single, p_loop) = bench::compare(&lr, lw, lh, 3, &gt, gw, gh);
+        let single = rsz(&lr, lw, lh, 3, gw, gh, Kernel::Lanczos);
+        let p_single = bench::psnr(&single, &gt);
+        let p_loop = bench::psnr(&looped, &gt);
         let sharp = bench::laplacian_variance(&looped, gw, gh, 3);
         println!(
-            "{factor:>6}x | {p_single:.2} dB | {p_loop:.2} dB | {:+.2} dB | {dt:.3}s | {:.3}",
+            "{factor:>6}x | {p_single:>6.2} dB | {p_loop:>6.2} dB | {:+.2} dB | {dt:.3}s | {:.3}",
             p_loop - p_single,
             sharp / gt_sharp.max(1e-6)
         );
     }
-    // Flat-graphic case: logo-like GT downscaled 32x, looped vs single-shot.
-    let (fgt, fw, fh) = bench::flat_gt(512);
-    let flr = rsz(&fgt, fw, fh, 3, fw / 32, fh / 32, Kernel::Lanczos);
-    let (fp_single, fp_loop) = bench::compare(&flr, fw / 32, fh / 32, 3, &fgt, fw, fh);
+    // Flat-graphic case: logo-like GT downscaled 48x, looped vs single-shot.
+    let (fw, fh) = (384usize, 384usize);
+    let (fgt, _, _) = bench::flat_gt(fw);
+    let flr = rsz(&fgt, fw, fh, 3, fw / 48, fh / 48, Kernel::Lanczos);
+    let single = rsz(&flr, fw / 48, fh / 48, 3, fw, fh, Kernel::Lanczos);
+    let (looped, ow, oh, rep) = pipeline::upscale(
+        &flr,
+        fw / 48,
+        fh / 48,
+        3,
+        &PipelineOpts {
+            scale: 48.0,
+            mode: Mode::Balanced,
+            auto_scale: false,
+            max_seconds: None,
+            threads,
+            linear_light: false,
+        },
+    );
+    assert_eq!((ow, oh), (fw, fh));
+    let fp_single = bench::psnr(&single, &fgt);
+    let fp_loop = bench::psnr(&looped, &fgt);
     println!(
-        "flat-art 32x | {fp_single:.2} dB | {fp_loop:.2} dB | {:+.2} dB (flat-jump path)",
-        fp_loop - fp_single
+        "flat 48x | {fp_single:>6.2} dB | {fp_loop:>6.2} dB | {:+.2} dB (flat-jump, {} stage)",
+        fp_loop - fp_single,
+        rep.stages.len()
     );
     Ok(())
 }
@@ -369,7 +401,7 @@ mod tests {
             "-o".into(),
             "o.png".into(),
             "--scale".into(),
-            "40".into()
+            "60".into()
         ])
         .is_err());
         assert!(parse_args(&["--help".into()]).unwrap().is_none());

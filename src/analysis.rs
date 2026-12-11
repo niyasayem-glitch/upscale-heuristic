@@ -143,13 +143,13 @@ pub fn analyze(px: &[f32], w: usize, h: usize, c: usize) -> Analysis {
     let texture_fraction = tile_class.iter().filter(|&&t| t == TEXTURE).count() as f32 / total;
 
     let recommended_max_scale = if flat_fraction > 0.90 || flat_pixel_fraction > 0.80 {
-        32.0
+        48.0
     } else {
         let mut rec = 8.0 + 24.0 * (edge_density * 2.0).min(1.0);
         if noise_sigma > 8.0 {
             rec = rec.min(8.0);
         }
-        rec.clamp(2.0, 32.0)
+        rec.clamp(2.0, 48.0)
     };
 
     Analysis {
@@ -190,7 +190,7 @@ mod tests {
     fn constant_is_flat_rec32() {
         let a = analyze(&const_img(128.0, 64, 64), 64, 64, 3);
         assert_eq!(a.flat_fraction, 1.0);
-        assert_eq!(a.recommended_max_scale, 32.0);
+        assert_eq!(a.recommended_max_scale, 48.0);
         assert!(a.noise_sigma < 0.1);
     }
 
