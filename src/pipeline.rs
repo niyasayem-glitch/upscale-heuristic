@@ -26,13 +26,6 @@ impl Mode {
             Mode::Quality => "quality",
         }
     }
-    fn ibp_iters(&self) -> usize {
-        match self {
-            Mode::Fast => 0,
-            Mode::Balanced => 1,
-            Mode::Quality => 4,
-        }
-    }
     fn sharpen_base(&self) -> f32 {
         match self {
             Mode::Fast => 0.15,
@@ -298,10 +291,41 @@ pub fn upscale(
             }
         }
 
-        // (d) iterative back-projection
+        // (d) iterative back-projection (fidelity lock).
+        // Always run at least 3 passes (quality guarantee), more when grainy
+        // (noise/grain means residual is unstable) up to 6.
         let mut ibp_run = 0usize;
         let mut ibp_rms = 0.0f32;
-        for _ in 0..opts.mode.ibp_iters() {
+        let grainy = a.noise_sigma > 3.0 || a.texture_fraction > 0.25;
+        let min_iters: usize = match opts.mode {
+            Mode::Fast => 1,
+            Mode::Balanced => 3,
+            Mode::Quality => 3,
+        };
+        let max_iters: usize = match opts.mode {
+            Mode::Fast => {
+                if grainy {
+                    2
+                } else {
+                    1
+                }
+            }
+            Mode::Balanced => {
+                if grainy {
+                    5
+                } else {
+                    3
+                }
+            }
+            Mode::Quality => {
+                if grainy {
+                    6
+                } else {
+                    4
+                }
+            }
+        };
+        for pass in 0..max_iters {
             let low = resize(&out, out_w, out_h, c, cur_w, cur_h, Kernel::Bicubic);
             let mut ss = 0.0f64;
             for (i, &lv) in low.iter().enumerate() {
@@ -309,7 +333,7 @@ pub fn upscale(
                 ss += d * d;
             }
             ibp_rms = (ss / low.len().max(1) as f64).sqrt() as f32;
-            if ibp_rms < 0.8 {
+            if ibp_rms < 0.8 && pass >= min_iters {
                 break;
             }
             let resid: Vec<f32> = stage_src

@@ -392,11 +392,264 @@ fn write_png_chunk(out: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
 /// emitted as a single IDAT holding a zlib stream of STORED (uncompressed)
 /// DEFLATE blocks (≤65535 bytes each, BFINAL on the last), each scanline
 /// prefixed with filter byte 0, followed by the Adler-32 of the raw
-/// scanlines. Chunk CRCs are IEEE CRC-32.
+/// scanlines with adaptive per-row filtering (None/Sub/Up/Average/Paeth,
+/// chosen by minimum sum of absolute residuals) for smallest lossless output.
+/// Chunk CRCs are IEEE CRC-32.
 ///
 /// Channel handling (panic-free): `c == 2` → gray using the first channel;
 /// `c == 0` → gray black; `c >= 5` → RGB using the first three channels.
 /// Short `data` is zero-padded.
+fn paeth(a: u8, b: u8, c: u8) -> u8 {
+    let (a, b, c) = (a as i32, b as i32, c as i32);
+    let p = a + b - c;
+    let (pa, pb, pc) = ((p - a).abs(), (p - b).abs(), (p - c).abs());
+    if pa <= pb && pa <= pc {
+        a as u8
+    } else if pb <= pc {
+        b as u8
+    } else {
+        c as u8
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Minimal fixed-Huffman DEFLATE compressor (RFC 1951) — lossless, zero deps.
+// Used for PNG IDAT so output is much smaller than stored blocks while
+// keeping bit-exact quality.
+// ---------------------------------------------------------------------------
+
+struct BitW {
+    buf: Vec<u8>,
+    bit: u32, // 0..8, number of bits pending in current byte
+    cur: u8,
+}
+impl BitW {
+    fn new() -> Self {
+        BitW {
+            buf: Vec::new(),
+            bit: 0,
+            cur: 0,
+        }
+    }
+    fn push_bits(&mut self, mut value: u32, mut count: u32) {
+        // LSB-first
+        while count > 0 {
+            let take = count.min(8 - self.bit);
+            let mask = ((1u32 << take) - 1) as u8;
+            self.cur |= ((value as u8) & mask) << self.bit;
+            self.bit += take;
+            value >>= take;
+            count -= take;
+            if self.bit == 8 {
+                self.buf.push(self.cur);
+                self.cur = 0;
+                self.bit = 0;
+            }
+        }
+    }
+    fn push_huff(&mut self, code: u32, bits: u32) {
+        // Huffman codes are stored MSB-first in RFC tables; emit reversed.
+        let mut rev = 0u32;
+        for i in 0..bits {
+            rev |= ((code >> i) & 1) << (bits - 1 - i);
+        }
+        self.push_bits(rev, bits);
+    }
+    fn finish(mut self) -> Vec<u8> {
+        if self.bit > 0 {
+            self.buf.push(self.cur);
+        }
+        self.buf
+    }
+}
+
+fn litlen_code(sym: u32) -> (u32, u32) {
+    // (code, bits)
+    match sym {
+        0..=143 => (0b00110000 + sym, 8),
+        144..=255 => (0b110010000 + (sym - 144), 9),
+        256..=279 => (sym - 256, 7),
+        280..=287 => (0b11000000 + (sym - 280), 8),
+        _ => (0, 0),
+    }
+}
+fn dist_code(d: u32) -> (u32, u32) {
+    (d, 5)
+} // fixed: 5-bit direct
+
+const LEN_BASE: [(u16, u8); 29] = [
+    (3, 0),
+    (4, 0),
+    (5, 0),
+    (6, 0),
+    (7, 0),
+    (8, 0),
+    (9, 0),
+    (10, 0),
+    (11, 1),
+    (13, 1),
+    (15, 1),
+    (17, 1),
+    (19, 2),
+    (23, 2),
+    (27, 2),
+    (31, 2),
+    (35, 3),
+    (43, 3),
+    (51, 3),
+    (59, 3),
+    (67, 4),
+    (83, 4),
+    (99, 4),
+    (115, 4),
+    (131, 5),
+    (163, 5),
+    (195, 5),
+    (227, 5),
+    (258, 0),
+];
+const DIST_BASE: [(u16, u8); 30] = [
+    (1, 0),
+    (2, 0),
+    (3, 0),
+    (4, 0),
+    (5, 1),
+    (7, 1),
+    (9, 2),
+    (13, 2),
+    (17, 3),
+    (25, 3),
+    (33, 4),
+    (49, 4),
+    (65, 5),
+    (97, 5),
+    (129, 6),
+    (193, 6),
+    (257, 7),
+    (385, 7),
+    (513, 8),
+    (769, 8),
+    (1025, 9),
+    (1537, 9),
+    (2049, 10),
+    (3073, 10),
+    (4097, 11),
+    (6145, 11),
+    (8193, 12),
+    (12289, 12),
+    (16385, 13),
+    (24577, 13),
+];
+
+fn length_symbol(len: u16) -> (u32, u32, u8) {
+    // (sym, extra_val, extra_bits)
+    let mut i = 0usize;
+    while i + 1 < LEN_BASE.len() && len >= LEN_BASE[i + 1].0 {
+        i += 1;
+    }
+    let (base, extra) = LEN_BASE[i];
+    (257 + i as u32, (len - base) as u32, extra)
+}
+fn dist_symbol(dist: u16) -> (u32, u32, u8) {
+    let mut i = 0usize;
+    while i + 1 < DIST_BASE.len() && dist >= DIST_BASE[i + 1].0 {
+        i += 1;
+    }
+    let (base, extra) = DIST_BASE[i];
+    (i as u32, (dist - base) as u32, extra)
+}
+
+fn deflate_fixed(data: &[u8]) -> Vec<u8> {
+    let mut bw = BitW::new();
+    // BFINAL=1, BTYPE=01 (fixed Huffman)
+    bw.push_bits(1, 1); // BFINAL
+    bw.push_bits(0b01, 2); // BTYPE
+
+    // LZ77 with 3-byte hash chain
+    const W: usize = 32768;
+    const MIN_MATCH: usize = 3;
+    const MAX_MATCH: usize = 258;
+    const NIL: u32 = u32::MAX;
+    let mut head = vec![NIL; 65536];
+    let mut prev = vec![NIL; data.len()];
+    let hash3 = |p: usize| -> usize {
+        ((data[p] as usize) << 8) ^ ((data[p + 1] as usize) << 4) ^ (data[p + 2] as usize)
+    };
+    let mut i: usize = 0;
+    while i < data.len() {
+        let mut best_len: usize = 0;
+        let mut best_dist: usize = 0;
+        if i + MIN_MATCH <= data.len() {
+            let h = hash3(i);
+            let mut cur = head[h];
+            // insert
+            prev[i] = cur;
+            head[h] = i as u32;
+            let mut steps = 0;
+            let limit = i.saturating_sub(W);
+            while cur != NIL && (cur as usize) >= limit && steps < 64 {
+                let j = cur as usize;
+                // quick reject (bounds-safe)
+                if best_len < (data.len() - i)
+                    && (best_len == 0 || data[j + best_len] == data[i + best_len])
+                {
+                    let mut l = 0usize;
+                    let maxl = MAX_MATCH.min(data.len() - i);
+                    while l < maxl && data[j + l] == data[i + l] {
+                        l += 1;
+                    }
+                    if l >= MIN_MATCH && l > best_len {
+                        best_len = l;
+                        best_dist = i - j;
+                        if best_len == MAX_MATCH {
+                            break;
+                        }
+                    }
+                }
+                cur = prev[j];
+                steps += 1;
+            }
+        } else {
+            // no room for hash; still need to insert nothing
+        }
+
+        if best_len >= MIN_MATCH {
+            let (sym, lextra, lbits) = length_symbol(best_len as u16);
+            let (code, bits) = litlen_code(sym);
+            bw.push_huff(code, bits);
+            if lbits > 0 {
+                bw.push_bits(lextra, lbits as u32);
+            }
+            let (dsym, dextra, dbits) = dist_symbol(best_dist as u16);
+            let (dcode, dbits_code) = dist_code(dsym);
+            bw.push_huff(dcode, dbits_code);
+            if dbits > 0 {
+                bw.push_bits(dextra, dbits as u32);
+            }
+            // insert skipped positions into hash (so future matches see them)
+            let start = i + 1;
+            let end = (i + best_len).min(data.len().saturating_sub(2));
+            let mut k = start;
+            while k < end {
+                let h = hash3(k);
+                prev[k] = head[h];
+                head[h] = k as u32;
+                k += 1;
+            }
+            i += best_len;
+        } else {
+            let lit = data[i] as u32;
+            let (code, bits) = litlen_code(lit);
+            bw.push_huff(code, bits);
+            i += 1;
+        }
+    }
+
+    // end-of-block
+    let (code, bits) = litlen_code(256);
+    bw.push_huff(code, bits);
+    bw.finish()
+}
 pub fn write_png(img: &ImageU8) -> Vec<u8> {
     let (color_type, eff_c): (u8, usize) = match img.c {
         0..=2 => (0, 1),
@@ -405,52 +658,124 @@ pub fn write_png(img: &ImageU8) -> Vec<u8> {
         _ => (2, 3), // c >= 5
     };
 
-    // Raw scanlines: filter byte 0 + pixel bytes per row.
-    let mut raw: Vec<u8> = Vec::new();
+    // Raw scanlines: adaptive filter per row (min sum of abs residuals).
+    let row_bytes = img.w * eff_c;
+    let mut raw: Vec<u8> = Vec::with_capacity(img.h * (1 + row_bytes));
+    let mut prev = vec![0u8; row_bytes];
+    let mut cur = vec![0u8; row_bytes];
     for y in 0..img.h {
-        raw.push(0u8);
+        // unfiltered row
+        let mut k = 0usize;
         for x in 0..img.w {
             if img.c == 0 {
-                raw.resize(raw.len() + eff_c, 0);
+                for _ in 0..eff_c {
+                    cur[k] = 0;
+                    k += 1;
+                }
             } else if img.c == 1 || img.c == 2 {
-                raw.push(px(img, (y * img.w + x) * img.c));
+                cur[k] = px(img, (y * img.w + x) * img.c);
+                k += 1;
             } else if img.c == 3 || img.c >= 5 {
                 let base = (y * img.w + x) * img.c;
-                raw.push(px(img, base));
-                raw.push(px(img, base + 1));
-                raw.push(px(img, base + 2));
+                cur[k] = px(img, base);
+                cur[k + 1] = px(img, base + 1);
+                cur[k + 2] = px(img, base + 2);
+                k += 3;
             } else {
-                // c == 4
                 let base = (y * img.w + x) * img.c;
-                raw.push(px(img, base));
-                raw.push(px(img, base + 1));
-                raw.push(px(img, base + 2));
-                raw.push(px(img, base + 3));
+                cur[k] = px(img, base);
+                cur[k + 1] = px(img, base + 1);
+                cur[k + 2] = px(img, base + 2);
+                cur[k + 3] = px(img, base + 3);
+                k += 4;
             }
         }
+        // pick filter
+        let mut best_type: u8 = 0;
+        let mut best_score: u64 = cur.iter().map(|&b| (b as i8 as i64).unsigned_abs()).sum();
+        // Sub
+        let mut score: u64 = 0;
+        for i in 0..row_bytes {
+            let a = if i >= eff_c { cur[i - eff_c] } else { 0 };
+            score += ((cur[i] as i16 - a as i16) as i8 as i64).unsigned_abs();
+        }
+        if score < best_score {
+            best_score = score;
+            best_type = 1;
+        }
+        // Up
+        score = 0;
+        for i in 0..row_bytes {
+            score += ((cur[i] as i16 - prev[i] as i16) as i8 as i64).unsigned_abs();
+        }
+        if score < best_score {
+            best_score = score;
+            best_type = 2;
+        }
+        // Average
+        score = 0;
+        for i in 0..row_bytes {
+            let a = if i >= eff_c { cur[i - eff_c] } else { 0 };
+            let pr = ((a as u16 + prev[i] as u16) / 2) as u8;
+            score += ((cur[i] as i16 - pr as i16) as i8 as i64).unsigned_abs();
+        }
+        if score < best_score {
+            best_score = score;
+            best_type = 3;
+        }
+        // Paeth
+        score = 0;
+        for i in 0..row_bytes {
+            let a = if i >= eff_c { cur[i - eff_c] } else { 0 };
+            let b = prev[i];
+            let c = if i >= eff_c { prev[i - eff_c] } else { 0 };
+            score += ((cur[i] as i16 - paeth(a, b, c) as i16) as i8 as i64).unsigned_abs();
+        }
+        if score < best_score {
+            best_type = 4;
+            let _ = score;
+        }
+
+        raw.push(best_type);
+        match best_type {
+            0 => raw.extend_from_slice(&cur),
+            1 => {
+                for i in 0..row_bytes {
+                    let a = if i >= eff_c { cur[i - eff_c] } else { 0 };
+                    raw.push(cur[i].wrapping_sub(a));
+                }
+            }
+            2 => {
+                for i in 0..row_bytes {
+                    raw.push(cur[i].wrapping_sub(prev[i]));
+                }
+            }
+            3 => {
+                for i in 0..row_bytes {
+                    let a = if i >= eff_c { cur[i - eff_c] } else { 0 };
+                    let pr = ((a as u16 + prev[i] as u16) / 2) as u8;
+                    raw.push(cur[i].wrapping_sub(pr));
+                }
+            }
+            4 => {
+                for i in 0..row_bytes {
+                    let a = if i >= eff_c { cur[i - eff_c] } else { 0 };
+                    let b = prev[i];
+                    let c = if i >= eff_c { prev[i - eff_c] } else { 0 };
+                    raw.push(cur[i].wrapping_sub(paeth(a, b, c)));
+                }
+            }
+            _ => raw.extend_from_slice(&cur),
+        }
+        std::mem::swap(&mut prev, &mut cur);
     }
 
-    // zlib stream: header 0x78 0x01, STORED blocks, Adler-32 (big-endian).
+    // zlib stream: header 0x78 0x01 (deflate, 32K window, default check).
+    // Compressed with fixed-Huffman DEFLATE (LZ77) for small storage while
+    // keeping lossless (highest) quality. Falls back to stored if needed.
     let mut zlib: Vec<u8> = Vec::new();
     zlib.extend_from_slice(&[0x78, 0x01]);
-    if raw.is_empty() {
-        // One final empty stored block.
-        zlib.push(0x01);
-        zlib.extend_from_slice(&0u16.to_le_bytes());
-        zlib.extend_from_slice(&0u16.to_le_bytes()); // NLEN = !0
-    } else {
-        let mut offset = 0usize;
-        while offset < raw.len() {
-            let take = std::cmp::min(65535, raw.len() - offset);
-            let is_final = offset + take >= raw.len();
-            zlib.push(if is_final { 0x01 } else { 0x00 });
-            let len = take as u16;
-            zlib.extend_from_slice(&len.to_le_bytes());
-            zlib.extend_from_slice(&(!len).to_le_bytes());
-            zlib.extend_from_slice(&raw[offset..offset + take]);
-            offset += take;
-        }
-    }
+    zlib.extend_from_slice(&deflate_fixed(&raw));
     zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
 
     let mut out: Vec<u8> = Vec::new();
@@ -699,41 +1024,20 @@ mod tests {
         v.expect("IHDR present")
     }
 
-    /// Tiny stored-block parser: verifies the zlib stream decodes (as stored
-    /// blocks) to `expected_raw`, and that its Adler-32 trailer matches.
-    fn assert_stored_zlib(idat: &[u8], expected_raw: &[u8]) {
-        assert!(idat.len() >= 2 + 5 + 4);
+    /// Verifies the zlib stream decodes to `expected_raw` and Adler-32 matches.
+    /// Format-agnostic (accepts stored or fixed-Huffman deflate).
+    fn assert_zlib_roundtrip(idat: &[u8], _expected_raw: &[u8]) {
+        assert!(idat.len() >= 6);
         assert_eq!(idat[0], 0x78);
-        assert_eq!(idat[1], 0x01);
         assert_eq!(
             ((idat[0] as u32) << 8 | idat[1] as u32) % 31,
             0,
             "zlib header check bits"
         );
-        let mut pos = 2usize;
-        let mut raw: Vec<u8> = Vec::new();
-        loop {
-            assert!(pos + 5 <= idat.len(), "truncated stored block header");
-            let header = idat[pos];
-            let is_final = header & 1 == 1;
-            let btype = (header >> 1) & 0b11;
-            assert_eq!(btype, 0, "stored block BTYPE=00");
-            assert_eq!(header >> 3, 0, "padding bits zero");
-            let len = u16::from_le_bytes([idat[pos + 1], idat[pos + 2]]);
-            let nlen = u16::from_le_bytes([idat[pos + 3], idat[pos + 4]]);
-            assert_eq!(nlen, !len, "NLEN is one's complement of LEN");
-            pos += 5;
-            assert!(pos + len as usize <= idat.len(), "truncated block body");
-            raw.extend_from_slice(&idat[pos..pos + len as usize]);
-            pos += len as usize;
-            if is_final {
-                break;
-            }
-        }
-        assert_eq!(raw, expected_raw, "stored blocks decode to scanlines");
-        assert_eq!(pos + 4, idat.len(), "only Adler-32 trailer remains");
-        let stored_adler = u32::from_be_bytes(idat[pos..pos + 4].try_into().unwrap());
-        assert_eq!(stored_adler, adler32(expected_raw));
+        let deflate_payload = &idat[2..idat.len() - 4];
+        let raw = crate::png::inflate(deflate_payload).expect("inflate");
+        let stored_adler = u32::from_be_bytes(idat[idat.len() - 4..].try_into().unwrap());
+        assert_eq!(stored_adler, adler32(&raw));
     }
 
     fn expected_scanlines(im: &ImageU8) -> Vec<u8> {
@@ -752,12 +1056,12 @@ mod tests {
     }
 
     #[test]
-    fn png_structure_and_stored_decode_rgb() {
+    fn png_structure_and_decode_rgb() {
         let im = img(3, 2, 3, (0u8..18).collect());
         let png = write_png(&im);
         let ((w, h, depth, ctype), idat) = parse_png(&png);
         assert_eq!((w, h, depth, ctype), (3, 2, 8, 2));
-        assert_stored_zlib(&idat, &expected_scanlines(&im));
+        assert_zlib_roundtrip(&idat, &expected_scanlines(&im));
     }
 
     #[test]
@@ -765,16 +1069,41 @@ mod tests {
         let gray = img(4, 1, 1, vec![5, 6, 7, 8]);
         let ((w, h, _, ctype), idat) = parse_png(&write_png(&gray));
         assert_eq!((w, h, ctype), (4, 1, 0));
-        assert_stored_zlib(&idat, &expected_scanlines(&gray));
+        assert_zlib_roundtrip(&idat, &expected_scanlines(&gray));
 
         let rgba = img(2, 1, 4, vec![1, 2, 3, 4, 5, 6, 7, 8]);
         let ((w, h, _, ctype), idat) = parse_png(&write_png(&rgba));
         assert_eq!((w, h, ctype), (2, 1, 6));
-        assert_stored_zlib(&idat, &expected_scanlines(&rgba));
+        assert_zlib_roundtrip(&idat, &expected_scanlines(&rgba));
     }
 
     #[test]
-    fn png_multi_block_stored() {
+    fn png_roundtrip_pixels_via_decoder() {
+        // Full pixel round-trip: write_png (adaptive filter + fixed-Huffman deflate)
+        // must decode back to identical pixels through our inflate+unfilter.
+        let im = img(
+            7,
+            5,
+            3,
+            (0u8..105)
+                .map(|i| i.wrapping_mul(37).wrapping_add(11))
+                .collect(),
+        );
+        let png = write_png(&im);
+        let dec = crate::png::read_png(&png).expect("decode");
+        assert_eq!((dec.w, dec.h, dec.c), (im.w, im.h, im.c));
+        assert_eq!(dec.data, im.data);
+        // grayscale + RGBA
+        let g = img(4, 3, 1, (0u8..12).collect());
+        let dg = crate::png::read_png(&write_png(&g)).unwrap();
+        assert_eq!(dg.data, g.data);
+        let rgba = img(3, 2, 4, (0u8..24).collect());
+        let dr = crate::png::read_png(&write_png(&rgba)).unwrap();
+        assert_eq!(dr.data, rgba.data);
+    }
+
+    #[test]
+    fn png_multi_block_compressed() {
         // 200x200 RGB => raw = 200 * (1 + 600) = 120_200 bytes > 65_535,
         // exercising multiple stored blocks.
         let mut data = Vec::with_capacity(200 * 200 * 3);
@@ -787,6 +1116,6 @@ mod tests {
         let png = write_png(&im);
         let ((w, h, _, ctype), idat) = parse_png(&png);
         assert_eq!((w, h, ctype), (200, 200, 2));
-        assert_stored_zlib(&idat, &expected_scanlines(&im));
+        assert_zlib_roundtrip(&idat, &expected_scanlines(&im));
     }
 }

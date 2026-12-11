@@ -34,8 +34,9 @@ step recoverable, and the heuristic adapts per stage.
    is the fidelity measure).
 6. **Back-project** — iterative back-projection forces
    `downscale(result) == stage input`, so the 5-stage loop cannot drift
-   away from the source. Iterations stop early when the residual RMS
-   drops below 0.8 gray levels.
+   away from the source. Runs at least 3 passes per stage (more, up to 6, when the stage is
+   grainy/textured and the residual is unstable); stops early once
+   past that minimum when residual RMS drops below 0.8 gray levels.
 7. **Decide** — flat content (logos/diagrams) jumps straight to the target
    scale in one resize; a soft wall-clock budget (`--max-seconds`) finishes
    the remaining scale with a single resize instead of missing a deadline;
@@ -46,9 +47,9 @@ step recoverable, and the heuristic adapts per stage.
 
 | Mode | Resize kernel | Back-projection | Sharpening | Denoise |
 |------|---------------|-----------------|------------|---------|
-| `fast` | bicubic | none | masked unsharp | never |
-| `balanced` | bicubic / Lanczos by texture | 1 iter | directional | if noisy (σ>6) |
-| `quality` | Lanczos-3 | up to 4 iters (early-stop) | directional + RL deconv | if noisy (σ>3) |
+| `fast` | bicubic | ≥1 (2 if grainy) | masked unsharp | never |
+| `balanced` | bicubic / Lanczos by texture | ≥3, up to 5 if grainy | directional | if noisy (σ>6) |
+| `quality` | Lanczos-3 | ≥3, up to 6 if grainy (early-stop) | directional + RL deconv | if noisy (σ>3) |
 
 ## Benchmark (built-in, synthetic)
 
@@ -59,11 +60,11 @@ Quality pipeline:
 ```
 factor | single-shot Lanczos PSNR | looped Quality PSNR | delta
      4x |  24.72 dB |  25.54 dB | +0.81 dB
-     8x |  20.31 dB |  20.49 dB | +0.18 dB
-    24x |  17.29 dB |  17.13 dB | -0.15 dB
-    32x |  17.09 dB |  16.95 dB | -0.13 dB
-    48x |  16.77 dB |  16.71 dB | -0.06 dB
-flat-art 48x |  20.37 dB |  21.37 dB | +1.00 dB
+     8x |  20.31 dB |  20.54 dB | +0.23 dB
+    24x |  17.29 dB |  17.21 dB | -0.08 dB
+    32x |  17.09 dB |  17.01 dB | -0.08 dB
+    48x |  16.77 dB |  16.75 dB | -0.02 dB
+flat-art 48x |  20.37 dB |  21.47 dB | +1.10 dB
 ```
 
 Honest reading: the loop wins clearly at 4x and on flat graphics, wins
@@ -93,8 +94,11 @@ cargo build --release
 
 Formats: PNG (8-bit gray/RGB/RGBA, non-interlaced), PPM/PGM (P5/P6),
 BMP (24/32-bit uncompressed) in; PNG/PPM/PGM/BMP out by extension.
-PNG output uses stored (uncompressed) DEFLATE blocks — valid PNG, but
-larger files than a compressing encoder would produce.
+PNG output is compressed losslessly (adaptive per-row PNG filters +
+zero-dependency fixed-Huffman DEFLATE): highest quality (bit-exact
+pixels) at a fraction of the storage — e.g. a 2560×1440 synthetic
+upscale is ~85 KB vs 11 MB raw. PPM/BMP output remains uncompressed
+raw (choose PNG for smallest storage).
 
 ## Layout
 
