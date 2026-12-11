@@ -21,6 +21,7 @@ jobs:
 
   android-aarch64:
     runs-on: ubuntu-latest
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
