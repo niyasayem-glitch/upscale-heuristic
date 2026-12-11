@@ -9,51 +9,81 @@
             android:text="LoopHeuSR" android:textColor="#F5F7FA" android:textSize="30sp"
             android:textStyle="bold" />
         <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-            android:layout_marginTop="6dp" android:textColor="#9AA4B2" android:textSize="13sp"
-            android:text="Heuristic upscaler • 2x/4x • auto-sharpen • lossless PNG" />
+            android:layout_marginTop="4dp" android:textColor="#9AA4B2" android:textSize="13sp"
+            android:text="Heuristic upscaler • auto-sharpen • lossless PNG" />
 
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="18dp" android:background="#191D24" android:orientation="vertical"
+            android:layout_marginTop="16dp" android:background="#191D24" android:orientation="vertical"
             android:padding="14dp">
+
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:text="Scale" android:textColor="#D7DEE7" android:textSize="13sp" />
+                android:text="Scale" android:textColor="#D7DEE7" android:textSize="13sp" android:textStyle="bold" />
             <RadioGroup android:id="@+id/scaleGroup" android:layout_width="match_parent"
-                android:layout_height="wrap_content" android:orientation="horizontal"
-                android:layout_marginTop="6dp">
+                android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="4dp">
                 <RadioButton android:id="@+id/scale2" android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" android:text="2x (fast)" android:textColor="#F5F7FA"
-                    android:checked="true" />
+                    android:layout_height="wrap_content" android:text="2x" android:textColor="#F5F7FA" android:checked="true" />
                 <RadioButton android:id="@+id/scale4" android:layout_width="wrap_content"
-                    android:layout_height="wrap_content" android:layout_marginStart="18dp"
-                    android:text="4x" android:textColor="#F5F7FA" />
+                    android:layout_height="wrap_content" android:layout_marginStart="16dp" android:text="4x" android:textColor="#F5F7FA" />
+                <RadioButton android:id="@+id/scale8" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:layout_marginStart="16dp" android:text="8x" android:textColor="#F5F7FA" />
             </RadioGroup>
+
             <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
-                android:layout_marginTop="8dp" android:textColor="#9AA4B2" android:textSize="12sp"
-                android:text="Tip: 2x is much faster. Very large photos are auto-resized for speed (max 1600px input)." />
+                android:layout_marginTop="12dp" android:text="Quality" android:textColor="#D7DEE7" android:textSize="13sp" android:textStyle="bold" />
+            <RadioGroup android:id="@+id/qualityGroup" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="4dp">
+                <RadioButton android:id="@+id/qFast" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:text="Fast" android:textColor="#F5F7FA" />
+                <RadioButton android:id="@+id/qBalanced" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:layout_marginStart="12dp" android:text="Balanced" android:textColor="#F5F7FA" android:checked="true" />
+                <RadioButton android:id="@+id/qQuality" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:layout_marginStart="12dp" android:text="Max quality" android:textColor="#F5F7FA" />
+            </RadioGroup>
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginTop="12dp" android:text="Input size limit (speed)" android:textColor="#D7DEE7" android:textSize="13sp" android:textStyle="bold" />
+            <RadioGroup android:id="@+id/limitGroup" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="4dp">
+                <RadioButton android:id="@+id/lim1200" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:text="1200px" android:textColor="#F5F7FA" />
+                <RadioButton android:id="@+id/lim1600" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:layout_marginStart="12dp" android:text="1600px" android:textColor="#F5F7FA" android:checked="true" />
+                <RadioButton android:id="@+id/limMax" android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" android:layout_marginStart="12dp" android:text="Original" android:textColor="#F5F7FA" />
+            </RadioGroup>
         </LinearLayout>
 
-        <Button android:id="@+id/btnPick" android:layout_width="match_parent"
-            android:layout_height="52dp" android:layout_marginTop="18dp"
-            android:text="Pick photo &amp; upscale" android:textAllCaps="false" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="14dp" android:orientation="horizontal">
+            <Button android:id="@+id/btnPick" android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="52dp" android:text="Pick &amp; upscale" android:textAllCaps="false" />
+            <Button android:id="@+id/btnCancel" android:layout_width="wrap_content"
+                android:layout_height="52dp" android:layout_marginStart="10dp" android:text="Cancel" android:textAllCaps="false" />
+        </LinearLayout>
 
         <ProgressBar android:id="@+id/progress" style="?android:attr/progressBarStyleHorizontal"
-            android:layout_width="match_parent" android:layout_height="8dp"
-            android:layout_marginTop="16dp" android:max="100" android:progress="0"
-            android:indeterminate="false" />
+            android:layout_width="match_parent" android:layout_height="10dp"
+            android:layout_marginTop="14dp" android:max="100" android:progress="0" android:indeterminate="false" />
         <TextView android:id="@+id/status" android:layout_width="match_parent"
-            android:layout_height="wrap_content" android:layout_marginTop="10dp"
-            android:textColor="#7EE787" android:textSize="14sp"
-            android:text="Ready." />
+            android:layout_height="wrap_content" android:layout_marginTop="8dp"
+            android:textColor="#7EE787" android:textSize="14sp" android:text="Ready. Pick a photo." />
+        <TextView android:id="@+id/detail" android:layout_width="match_parent"
+            android:layout_height="wrap_content" android:layout_marginTop="4dp"
+            android:textColor="#9AA4B2" android:textSize="12sp" android:text="" />
+
+        <ImageView android:id="@+id/preview" android:layout_width="match_parent"
+            android:layout_height="240dp" android:layout_marginTop="14dp"
+            android:adjustViewBounds="true" android:scaleType="fitCenter"
+            android:background="#191D24" android:contentDescription="Preview" />
+
+        <Button android:id="@+id/btnShare" android:layout_width="match_parent"
+            android:layout_height="48dp" android:layout_marginTop="12dp"
+            android:text="Share / save result" android:textAllCaps="false" android:enabled="false" />
+
         <TextView android:id="@+id/log" android:layout_width="match_parent"
             android:layout_height="wrap_content" android:layout_marginTop="12dp"
             android:textColor="#D7DEE7" android:textSize="12sp" android:fontFamily="monospace"
             android:textIsSelectable="true"
-            android:text="Pick a photo to start. You will see live progress here." />
-
-        <ImageView android:id="@+id/preview" android:layout_width="match_parent"
-            android:layout_height="260dp" android:layout_marginTop="16dp"
-            android:adjustViewBounds="true" android:scaleType="fitCenter"
-            android:background="#191D24" android:contentDescription="Preview" />
-
+            android:text="Log will appear here." />
     </LinearLayout>
 </ScrollView>
